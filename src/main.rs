@@ -112,6 +112,35 @@ enum Dir {
     Down,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    SternBrocot, // Left/Right: multiply on the right, append to the path
+    CalkinWilf,  // Up/Down: multiply on the left, prepend to the path
+}
+
+/// A direction plus whether it takes the inverse matrix.
+#[derive(Clone, Copy)]
+struct Move {
+    dir: Dir,
+    inverse: bool,
+}
+
+impl Move {
+    fn step(self, swap: bool) -> Step {
+        self.dir.step(swap, self.inverse)
+    }
+}
+
+impl Dir {
+    fn axis(self) -> Axis {
+        if self.prepends() {
+            Axis::CalkinWilf
+        } else {
+            Axis::SternBrocot
+        }
+    }
+}
+
 impl Dir {
     const ALL: [Dir; 4] = [Dir::Up, Dir::Left, Dir::Right, Dir::Down];
 
@@ -194,6 +223,8 @@ struct State {
     view: View,
     swap: bool,
     inverse: bool,
+    diagonal: bool,
+    axis: Axis, // the tree the diagonal layout shows: the axis of the last move
 }
 
 impl State {
@@ -204,33 +235,46 @@ impl State {
             view: View::Matrix,
             swap: false,
             inverse: false,
+            diagonal: false,
+            axis: Axis::SternBrocot,
         }
     }
 
-    /// Back to the root node. View, swap and inverse settings are kept.
+    /// Back to the root node. View, swap, inverse and diagonal settings are kept.
     fn reset(&mut self) {
         self.matrix = Mat::IDENTITY;
         self.path.clear();
+        self.axis = Axis::SternBrocot;
     }
 
-    /// The matrix reached by moving in `dir`, or None on overflow.
-    fn target(&self, dir: Dir) -> Option<Mat> {
-        let step = dir.step(self.swap, self.inverse).matrix();
-        if dir.prepends() {
+    /// The move a key press triggers. In diagonal mode Shift picks the inverse
+    /// move; otherwise the I toggle does.
+    fn key_move(&self, dir: Dir, shift: bool) -> Move {
+        Move {
+            dir,
+            inverse: if self.diagonal { shift } else { self.inverse },
+        }
+    }
+
+    /// The matrix reached by `mv`, or None on overflow.
+    fn target(&self, mv: Move) -> Option<Mat> {
+        let step = mv.step(self.swap).matrix();
+        if mv.dir.prepends() {
             step.checked_mul(self.matrix)
         } else {
             self.matrix.checked_mul(step)
         }
     }
 
-    fn go(&mut self, dir: Dir) {
-        let Some(next) = self.target(dir) else {
+    fn go(&mut self, mv: Move) {
+        let Some(next) = self.target(mv) else {
             return; // would overflow: ignore the move
         };
-        let step = dir.step(self.swap, self.inverse);
+        let step = mv.step(self.swap);
         self.matrix = next;
+        self.axis = mv.dir.axis();
 
-        if dir.prepends() {
+        if mv.dir.prepends() {
             if self.path.front().is_some_and(|s| s.cancels(step)) {
                 self.path.pop_front();
             } else {
@@ -583,16 +627,130 @@ fn put(out: &mut impl Write, x: usize, y: usize, s: &str) -> io::Result<()> {
     Ok(())
 }
 
+const COL: usize = WIDTH + 3; // x of the center column
+
+/// Which corner a diagonal move is drawn in, as (right, bottom).
+/// Stern-Brocot: Left/Right pick the column, and the row is the bottom when
+/// inverse == swap. Calkin-Wilf: Up/Down pick the row, and the column is the
+/// right when inverse == swap.
+fn corner(mv: Move, swap: bool) -> (bool, bool) {
+    let flip = mv.inverse == swap;
+    match mv.dir {
+        Dir::Left => (false, flip),
+        Dir::Right => (true, flip),
+        Dir::Up => (flip, false),
+        Dir::Down => (flip, true),
+    }
+}
+
+/// Diagonal arrow for a corner: pointing away from the center, or toward it for
+/// inverse moves.
+fn diagonal_arrow(right: bool, bottom: bool, inward: bool, swap: bool) -> char {
+    let (right, bottom) = if inward { (!right, !bottom) } else { (right, bottom) };
+    match (right, bottom, swap) {
+        (false, false, false) => '↖',
+        (true, false, false) => '↗',
+        (false, true, false) => '↙',
+        (true, true, false) => '↘',
+        (false, false, true) => '⇖',
+        (true, false, true) => '⇗',
+        (false, true, true) => '⇙',
+        (true, true, true) => '⇘',
+    }
+}
+
+/// One neighbor on screen: its move, box position, and arrow (x, y, glyph).
+struct Slot {
+    mv: Move,
+    pos: (usize, usize),
+    arrow: (usize, usize, char),
+}
+
+fn slots(st: &State) -> Vec<Slot> {
+    if st.diagonal {
+        let dirs = match st.axis {
+            Axis::SternBrocot => [Dir::Left, Dir::Right],
+            Axis::CalkinWilf => [Dir::Up, Dir::Down],
+        };
+        dirs.into_iter()
+            .flat_map(|dir| [false, true].map(|inverse| Move { dir, inverse }))
+            .map(|mv| {
+                let (right, bottom) = corner(mv, st.swap);
+                Slot {
+                    mv,
+                    pos: (
+                        if right { 2 * COL } else { 0 },
+                        if bottom { 12 } else { 0 },
+                    ),
+                    arrow: (
+                        if right { 2 * WIDTH + 4 } else { WIDTH + 1 },
+                        if bottom { 11 } else { 5 },
+                        diagonal_arrow(right, bottom, mv.inverse, st.swap),
+                    ),
+                }
+            })
+            .collect()
+    } else {
+        Dir::ALL
+            .iter()
+            .map(|&dir| {
+                let mv = Move { dir, inverse: st.inverse };
+                // Inverse mode flips the arrows
+                let shown = if st.inverse { dir.opposite() } else { dir };
+                let (pos, ax, ay) = match dir {
+                    Dir::Up => ((COL, 0), COL + WIDTH / 2, 5),
+                    Dir::Left => ((0, 6), WIDTH + 1, 8),
+                    Dir::Right => ((2 * COL, 6), 2 * WIDTH + 4, 8),
+                    Dir::Down => ((COL, 12), COL + WIDTH / 2, 11),
+                };
+                Slot { mv, pos, arrow: (ax, ay, arrow(shown, st.swap)) }
+            })
+            .collect()
+    }
+}
+
+/// Diagonal mode marks the active tree: horizontal bars for Stern-Brocot,
+/// vertical bars for Calkin-Wilf.
+fn draw_axis_marks(out: &mut impl Write, axis: Axis) -> io::Result<()> {
+    match axis {
+        Axis::SternBrocot => {
+            let bar = format!("╶{}╴", "─".repeat(WIDTH - 2));
+            put(out, 0, 8, &bar)?;
+            put(out, 2 * COL, 8, &bar)?;
+        }
+        Axis::CalkinWilf => {
+            let x = COL + WIDTH / 2;
+            for top in [0, 12] {
+                put(out, x, top, "╷")?;
+                for dy in 1..4 {
+                    put(out, x, top + dy, "│")?;
+                }
+                put(out, x, top + 4, "╵")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn draw(out: &mut Stdout, st: &State) -> io::Result<()> {
     queue!(out, Clear(ClearType::All))?;
+
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    let inverse = if st.diagonal { "shift" } else { on_off(st.inverse) };
+    let diagonal = match (st.diagonal, st.axis) {
+        (false, _) => "off",
+        (true, Axis::SternBrocot) => "SB",
+        (true, Axis::CalkinWilf) => "CW",
+    };
     queue!(
         out,
         MoveTo(OFFSET_X as u16, 0),
         Print(format!(
-            "View: {} | Swap: {} | Inverse: {}",
+            "View: {} | Swap: {} | Inverse: {} | Diagonal: {}",
             st.view.name(),
-            if st.swap { "on" } else { "off" },
-            if st.inverse { "on" } else { "off" }
+            on_off(st.swap),
+            inverse,
+            diagonal
         ))
     )?;
     queue!(
@@ -601,40 +759,28 @@ fn draw(out: &mut Stdout, st: &State) -> io::Result<()> {
         Print(format!("Path: {}", path_display(&st.path)))
     )?;
 
-    let neighbors: Vec<(Dir, Option<Mat>)> =
-        Dir::ALL.iter().map(|&d| (d, st.target(d))).collect();
-
-    let col = WIDTH + 3;
-    let node_pos = |dir: Dir| match dir {
-        Dir::Up => (col, 0),
-        Dir::Left => (0, 6),
-        Dir::Right => (2 * col, 6),
-        Dir::Down => (col, 12),
-    };
-    let arrow_pos = |dir: Dir| match dir {
-        Dir::Up => (col + WIDTH / 2, 5),
-        Dir::Down => (col + WIDTH / 2, 11),
-        Dir::Left => (WIDTH + 1, 8),
-        Dir::Right => (2 * WIDTH + 4, 8),
-    };
+    if st.diagonal {
+        draw_axis_marks(out, st.axis)?;
+    }
 
     // Center node
     for (i, line) in render_node(Some(st.matrix), true, st.view).iter().enumerate() {
-        put(out, col, 6 + i, line)?;
+        put(out, COL, 6 + i, line)?;
     }
 
-    // Neighbors and the arrows leading to them. Inverse mode flips the arrows.
-    for (dir, m) in neighbors {
-        let (x, y) = node_pos(dir);
+    // Neighbors and the arrows leading to them
+    for slot in slots(st) {
+        let (x, y) = slot.pos;
         let lines = match st.view {
             View::ExplainMatrix => {
-                let cells = symbolic_target(dir, st.swap, st.inverse).map(fmt_lin);
+                let cells =
+                    symbolic_target(slot.mv.dir, st.swap, slot.mv.inverse).map(fmt_lin);
                 frame(matrix_body(cells), false)
             }
             View::ExplainPath => {
                 // Up/Down multiply on the left, Left/Right on the right
-                let g = dir.step(st.swap, st.inverse).glyph();
-                let expr = if dir.prepends() {
+                let g = slot.mv.step(st.swap).glyph();
+                let expr = if slot.mv.dir.prepends() {
                     format!("{g} × M")
                 } else {
                     format!("M × {g}")
@@ -642,20 +788,28 @@ fn draw(out: &mut Stdout, st: &State) -> io::Result<()> {
                 let blank = " ".repeat(WIDTH);
                 frame(vec![blank.clone(), center_pad(&expr, WIDTH), blank], false)
             }
-            _ => render_node(m, false, st.view),
+            _ => render_node(st.target(slot.mv), false, st.view),
         };
         for (i, line) in lines.iter().enumerate() {
             put(out, x, y + i, line)?;
         }
-        let shown = if st.inverse { dir.opposite() } else { dir };
-        let (ax, ay) = arrow_pos(dir);
-        put(out, ax, ay, &arrow(shown, st.swap).to_string())?;
+        let (ax, ay, glyph) = slot.arrow;
+        put(out, ax, ay, &glyph.to_string())?;
     }
 
     queue!(
         out,
         MoveTo(OFFSET_X as u16, 22),
-        Print("[←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [R] Reset | [Q] Quit")
+        Print("[←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [D] Diagonal")
+    )?;
+    queue!(
+        out,
+        MoveTo(OFFSET_X as u16, 23),
+        Print(if st.diagonal {
+            "[R] Reset | [Q] Quit | Hold Shift for inverse moves"
+        } else {
+            "[R] Reset | [Q] Quit"
+        })
     )?;
 
     out.flush()
@@ -687,17 +841,24 @@ fn main() -> io::Result<()> {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => break,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                 KeyCode::Char('v') | KeyCode::Char('V') => st.view = st.view.next(),
                 KeyCode::Char('s') | KeyCode::Char('S') => st.swap = !st.swap,
-                KeyCode::Char('i') | KeyCode::Char('I') => st.inverse = !st.inverse,
+                KeyCode::Char('i') | KeyCode::Char('I') => {
+                    // Shift picks the inverse move in diagonal mode, so the toggle is idle
+                    if !st.diagonal {
+                        st.inverse = !st.inverse;
+                    }
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') => st.diagonal = !st.diagonal,
                 KeyCode::Char('r') | KeyCode::Char('R') => st.reset(),
-                KeyCode::Left => st.go(Dir::Left),
-                KeyCode::Right => st.go(Dir::Right),
-                KeyCode::Up => st.go(Dir::Up),
-                KeyCode::Down => st.go(Dir::Down),
+                KeyCode::Left => st.go(st.key_move(Dir::Left, shift)),
+                KeyCode::Right => st.go(st.key_move(Dir::Right, shift)),
+                KeyCode::Up => st.go(st.key_move(Dir::Up, shift)),
+                KeyCode::Down => st.go(st.key_move(Dir::Down, shift)),
                 _ => {}
             }
         }

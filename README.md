@@ -17,6 +17,7 @@ cargo run
 - **V**: Cycle the view: matrix → rational → decimal → minkowski → christoffel → explain path → explain matrix.
 - **S**: Toggle swap mode.
 - **I**: Toggle inverse mode.
+- **D**: Toggle diagonal mode. Shift picks the inverse move and **I** is idle.
 - **R**: Reset to the identity matrix. Keeps the view, swap and inverse settings.
 - **Q** / **Esc**: Quit.
 
@@ -45,7 +46,8 @@ The app starts in matrix view with swap and inverse off.
                     1     1  
                   └         ┘
 
-    [←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [R] Reset | [Q] Quit
+    [←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [D] Diagonal
+    [R] Reset | [Q] Quit
 ```
 
 The bold box in the middle is the current node. The four boxes around it show where each arrow key takes you. The path above lists the moves that produced the current matrix.
@@ -93,6 +95,99 @@ Each glyph names the matrix that was used, not the key that was pressed. In plai
 ### Swap (S)
 
 Before replacing, swap the two columns (← →) or the two rows (↑ ↓). The arrows become double arrows. Swapping changes the sign of the determinant, so orientation alternates with every move. At the root, ← now leads to 2 and → leads to 1/2, the reverse of plain mode.
+
+### Diagonal (D)
+
+Instead of a cross, the four neighbors sit in the corners, and the screen shows one tree at a time. The layout follows the tree of your last move and starts on Stern–Brocot.
+
+- **← →** and **Shift+← →** move through Stern–Brocot, multiplying on the right.
+- **↑ ↓** and **Shift+↑ ↓** move through Calkin–Wilf, multiplying on the left.
+
+Shift takes the inverse matrix, so both the forward and the inverse neighbors are visible at once, and the **I** toggle does nothing. Forward arrows point away from the center and inverse arrows point toward it. Horizontal bars mark Stern–Brocot and vertical bars mark Calkin–Wilf.
+
+Stern–Brocot. ← lands bottom left, → bottom right, Shift+← top left, Shift+→ top right:
+```
+    ┌         ┐                 ┌         ┐
+      1    -1                     1     0
+                                           
+      0     1                    -1     1
+    └         ┘                 └         ┘
+                ↘             ↙
+                  ┏         ┓
+                    1     0
+    ╶─────────╴                 ╶─────────╴
+                    0     1
+                  ┗         ┛
+                ↙             ↘
+    ┌         ┐                 ┌         ┐
+      1     0                     1     1
+                                           
+      1     1                     0     1
+    └         ┘                 └         ┘
+```
+
+Calkin–Wilf. ↑ lands top right, ↓ bottom right, Shift+↑ top left, Shift+↓ bottom left:
+```
+    ┌         ┐        ╷        ┌         ┐
+      1     0          │          1     1
+                       │
+     -1     1          │          0     1
+    └         ┘        ╵        └         ┘
+                ↘             ↗
+                  ┏         ┓
+                    1     0
+
+                    0     1
+                  ┗         ┛
+                ↗             ↘
+    ┌         ┐        ╷        ┌         ┐
+      1    -1          │          1     0
+                       │
+      0     1          │          1     1
+    └         ┘        ╵        └         ┘
+```
+
+Swap mode flips the layout. Stern–Brocot with swap on has the forward moves on top and the inverse moves on the bottom:
+```
+    ┌         ┐                 ┌         ┐
+      1     1                     0     1
+                                           
+      1     0                     1     1
+    └         ┘                 └         ┘
+                ⇖             ⇗
+                  ┏         ┓
+                    1     0
+    ╶─────────╴                 ╶─────────╴
+                    0     1
+                  ┗         ┛
+                ⇗             ⇖
+    ┌         ┐                 ┌         ┐
+     -1     1                     0     1
+                                           
+      1     0                     1    -1
+    └         ┘                 └         ┘
+```
+
+Calkin–Wilf with swap on has the forward moves on the left and the inverse moves on the right:
+```
+    ┌         ┐        ╷        ┌         ┐
+      1     1          │         -1     1
+                       │
+      1     0          │          1     0
+    └         ┘        ╵        └         ┘
+                ⇖             ⇙
+                  ┏         ┓
+                    1     0
+
+                    0     1
+                  ┗         ┛
+                ⇙             ⇖
+    ┌         ┐        ╷        ┌         ┐
+      0     1          │          0     1
+                       │
+      1     1          │          1    -1
+    └         ┘        ╵        └         ┘
+```
 
 ### Inverse (I)
 
@@ -290,7 +385,8 @@ A static view that shows how each neighbor is computed from the current `a`, `b`
                   a + c b + d
                   └         ┘
 
-    [←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [R] Reset | [Q] Quit
+    [←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [D] Diagonal
+    [R] Reset | [Q] Quit
 ```
 
 ## The standard tree
@@ -335,7 +431,8 @@ Inverse mode lets you walk past the root. From the root, press `I` and then:
                              
                   └         ┘
 
-    [←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [R] Reset | [Q] Quit
+    [←↑↓→] Move | [V] View | [S] Swap | [I] Inverse | [D] Diagonal
+    [R] Reset | [Q] Quit
 ```
 
 Negative numbers are reachable too. From the root, press ← twice in inverse mode to reach `[[1, -2], [0, 1]]`, which is -1.
